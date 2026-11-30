@@ -17,6 +17,8 @@ const SCORE_NAMES: Record<number, string> = {
 
 /** Seconds for the swing meter to go 0 → 100 % → 0. */
 const SWING_PERIOD = 2.0;
+/** Seconds Space must be held before the meter starts (guards against taps). */
+const ARM_TIME = 0.35;
 
 const WHITE = new THREE.Color(0xffffff);
 const ROLL = new THREE.Color(0x8fd3f4);
@@ -49,6 +51,7 @@ export class Game {
   /** How far the swing meter has filled. */
   private power = 0;
   private swingT = 0;
+  private swingStart = 0;
   private stroke = 1;
   private lastSpot = new THREE.Vector2();
   private phaseT = 0;
@@ -190,11 +193,11 @@ export class Game {
       if (e.code === "KeyE") this.changeClub(-1);
       if (e.code === "KeyF" || e.code === "KeyV") this.toggleLook();
       if (e.code === "Escape" && this.lookAhead) this.toggleLook();
-      if (e.code === "Space") this.beginSwing();
+      if (e.code === "Space") this.beginSwing(e.timeStamp);
     });
     window.addEventListener("keyup", (e) => {
       this.keys.delete(e.code);
-      if (e.code === "Space") this.releaseSwing();
+      if (e.code === "Space") this.releaseSwing(e.timeStamp);
     });
     window.addEventListener("blur", () => this.keys.clear());
     canvas.addEventListener("pointerdown", (e) => { canvas.focus(); this.dragX = e.clientX; canvas.setPointerCapture(e.pointerId); });
@@ -215,22 +218,39 @@ export class Game {
     }, { passive: false });
     // The power meter doubles as a touch swing button.
     const meter = this.hud.root.querySelector<HTMLElement>(".hud-meter")!;
-    meter.addEventListener("pointerdown", (e) => { e.preventDefault(); this.beginSwing(); });
-    meter.addEventListener("pointerup", () => this.releaseSwing());
-    meter.addEventListener("pointerleave", () => this.releaseSwing());
+    meter.addEventListener("pointerdown", (e) => { e.preventDefault(); this.beginSwing(e.timeStamp); });
+    meter.addEventListener("pointerup", (e) => this.releaseSwing(e.timeStamp));
+    meter.addEventListener("pointerleave", (e) => this.releaseSwing(e.timeStamp));
   }
 
-  private beginSwing() {
+  /** `at` is the input event's timestamp (same clock as performance.now). */
+  private beginSwing(at = performance.now()) {
     if (this.phase !== "aim") return;
     if (this.previewDirty) this.updatePreview();
     this.phase = "swing";
     this.swingT = 0;
+    this.swingStart = at;
     this.power = 0;
     this.usedControls = true;
   }
 
-  private releaseSwing() {
+  private releaseSwing(at = performance.now()) {
     if (this.phase !== "swing") return;
+    // Judge the release by when the key actually went up, not when we got to it.
+    this.swingT = (at - this.swingStart) / 1000;
+    const t = this.swingT - ARM_TIME;
+    if (t >= 0) {
+      const ph = (t % SWING_PERIOD) / SWING_PERIOD;
+      this.power = ph < 0.5 ? ph * 2 : 2 - ph * 2;
+    }
+    if (this.swingT < ARM_TIME) {
+      // Released during the wind-up: cancel, nothing happens.
+      this.phase = "aim";
+      this.hud.setArming(null);
+      this.hud.setPower(0, false);
+      this.hud.toast("Hold Space a little longer to swing", 1400);
+      return;
+    }
     const p = Math.max(0.03, this.power);
     const miss = p - this.shotPower;
     if (Math.abs(miss) <= 0.02) this.hud.toast("Perfect!", 1100);
@@ -249,6 +269,7 @@ export class Game {
     this.phase = "flight";
     this.phaseT = 0;
     this.hud.setPower(power, false);
+    this.hud.setArming(null);
     if (club.putter) this.ballView.setTrailOpacity(0);
   }
 
@@ -311,9 +332,18 @@ export class Game {
     } else if (this.phase === "swing") {
       // The meter runs up to 100 % and back down again. The player has to
       // let go on the red line: the shot uses wherever the meter is.
-      this.swingT += dt;
-      const ph = (this.swingT % SWING_PERIOD) / SWING_PERIOD;
-      this.power = ph < 0.5 ? ph * 2 : 2 - ph * 2;
+      // A short wind-up comes first, so a quick tap never hits the ball.
+      // Real time, so a slow frame rate can't stretch the wind-up.
+      this.swingT = (performance.now() - this.swingStart) / 1000;
+      const t = this.swingT - ARM_TIME;
+      if (t < 0) {
+        this.power = 0;
+        this.hud.setArming(1 - t / -ARM_TIME);
+      } else {
+        this.hud.setArming(null);
+        const ph = (t % SWING_PERIOD) / SWING_PERIOD;
+        this.power = ph < 0.5 ? ph * 2 : 2 - ph * 2;
+      }
       this.hud.setPower(this.power, true);
     } else if (this.phase === "flight") {
       const events = this.ball.step(dt);

@@ -52,6 +52,7 @@ export class Hud {
           <div class="hud-meter" data-k="meter">
             <div class="hud-meter-fill" data-k="fill"></div>
             <div class="hud-meter-target" data-k="target"></div>
+            <div class="hud-meter-arm" data-k="arm"><span>Get ready…</span><i data-k="armBar"></i></div>
             <div class="hud-meter-label"><span>Hold <kbd>Space</kbd> · let go on the red line</span></div>
           </div>
         </div>
@@ -105,6 +106,12 @@ export class Hud {
     this.el.target.style.left = `${power * 100}%`;
     this.el.planLabel.textContent = label;
     this.el.plan.textContent = value;
+  }
+
+  /** Wind-up before the meter runs: 0..1 progress, or null when not arming. */
+  setArming(progress: number | null) {
+    this.el.arm.classList.toggle("on", progress !== null);
+    if (progress !== null) this.el.armBar.style.transform = `scaleX(${progress})`;
   }
 
   setLook(on: boolean) {
