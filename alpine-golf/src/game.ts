@@ -125,7 +125,7 @@ export class Game {
       if (e.code === "Space") this.releaseSwing();
     });
     window.addEventListener("blur", () => this.keys.clear());
-    canvas.addEventListener("pointerdown", (e) => { this.dragX = e.clientX; canvas.setPointerCapture(e.pointerId); });
+    canvas.addEventListener("pointerdown", (e) => { canvas.focus(); this.dragX = e.clientX; canvas.setPointerCapture(e.pointerId); });
     canvas.addEventListener("pointermove", (e) => {
       if (this.dragX === null || this.phase !== "aim") return;
       const dx = e.clientX - this.dragX;

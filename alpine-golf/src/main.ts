@@ -6,7 +6,7 @@ import { settings } from "./settings.ts";
 
 const app = document.getElementById("app")!;
 app.innerHTML = `
-  <canvas class="view"></canvas>
+  <canvas class="view" tabindex="0" aria-label="Golf course"></canvas>
   <div class="overlay"></div>
   <div class="loading" role="status">
     <div class="loading-title">ALPINE GOLF <span>3D</span></div>
