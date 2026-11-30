@@ -49,9 +49,9 @@ export class Course {
     const [gx, gz] = def.green.center;
     this.greenH = def.base(gx, gz, this.sculpt(gx, gz));
     this.teeH = def.base(def.tee[0], def.tee[1], this.sculpt(def.tee[0], def.tee[1])) + 0.5;
-    // A gentle, readable tilt on every green (1–2.5 %), direction from the seed.
+    // A gentle, readable tilt on every green (0.8–1.8 %), direction from the seed.
     const a = this.noise.noise(def.seed * 0.37, 3.1) * Math.PI * 2;
-    const s = 0.012 + (this.noise.noise(5.3, def.seed * 0.11) * 0.5 + 0.5) * 0.013;
+    const s = 0.008 + (this.noise.noise(5.3, def.seed * 0.11) * 0.5 + 0.5) * 0.01;
     this.greenTilt = [Math.cos(a) * s, Math.sin(a) * s];
 
     const [x0, z0, x1, z1] = def.playBounds;
@@ -128,7 +128,7 @@ export class Course {
     if (ge < 2.2) {
       const [gx, gz] = def.green.center;
       const gh = this.greenH + (x - gx) * this.greenTilt[0] + (z - gz) * this.greenTilt[1]
-        + n.fbm(x * 0.06 + 3, z * 0.06, 2) * 0.28;
+        + n.fbm(x * 0.05 + 3, z * 0.05, 2) * 0.16;
       h = lerp(gh, h, smoothstep(1.05, 2.1, ge));
     }
     // Tee box: flat, slightly raised.

@@ -162,20 +162,23 @@ export class PinView {
   }
 }
 
-/** Dotted aim line on the ground plus a landing ring. */
+/** Aim dots, flight arc, landing ring and the predicted roll path. */
 export class AimView {
   readonly dots: THREE.InstancedMesh;
   readonly ring: THREE.Mesh;
+  readonly endRing: THREE.Mesh;
   readonly arc: THREE.Line;
   private arcPos: Float32Array;
-  readonly maxDots = 60;
+  readonly maxDots = 260;
+  private visible = true;
 
   constructor(scene: THREE.Scene) {
     const dg = new THREE.CircleGeometry(0.22, 12).rotateX(-Math.PI / 2);
-    const dm = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false });
+    const dm = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false });
     this.dots = new THREE.InstancedMesh(dg, dm, this.maxDots);
     this.dots.frustumCulled = false;
     this.dots.renderOrder = 3;
+    this.dots.setColorAt(0, new THREE.Color(1, 1, 1));
     scene.add(this.dots);
 
     const rg = new THREE.RingGeometry(1.6, 2.1, 48).rotateX(-Math.PI / 2);
@@ -184,7 +187,13 @@ export class AimView {
     this.ring.renderOrder = 3;
     scene.add(this.ring);
 
-    this.arcPos = new Float32Array(200 * 3);
+    const eg = new THREE.RingGeometry(0.75, 1.05, 40).rotateX(-Math.PI / 2);
+    const em = new THREE.MeshBasicMaterial({ color: 0x8fd3f4, transparent: true, opacity: 0.95, depthWrite: false });
+    this.endRing = new THREE.Mesh(eg, em);
+    this.endRing.renderOrder = 3;
+    scene.add(this.endRing);
+
+    this.arcPos = new Float32Array(400 * 3);
     const ag = new THREE.BufferGeometry();
     ag.setAttribute("position", new THREE.BufferAttribute(this.arcPos, 3));
     ag.setDrawRange(0, 0);
@@ -194,32 +203,45 @@ export class AimView {
   }
 
   setVisible(v: boolean) {
+    this.visible = v;
     this.dots.visible = v;
     this.ring.visible = v;
+    this.endRing.visible = v;
     this.arc.visible = v;
   }
 
-  /** points: positions on the ground for the dots. */
-  setDots(points: THREE.Vector3[], scale: number) {
+  /** Dots on the ground, each with its own size and colour. */
+  setDots(points: { p: THREE.Vector3; s: number; c: THREE.Color }[]) {
     const m = new THREE.Matrix4();
     const n = Math.min(points.length, this.maxDots);
     for (let i = 0; i < n; i++) {
-      const s = scale * (1 - (i / n) * 0.4);
-      m.makeScale(s, s, s).setPosition(points[i].x, points[i].y + 0.05, points[i].z);
+      const { p, s, c } = points[i];
+      m.makeScale(s, s, s).setPosition(p.x, p.y + 0.03, p.z);
       this.dots.setMatrixAt(i, m);
+      this.dots.setColorAt(i, c);
     }
     this.dots.count = n;
     this.dots.instanceMatrix.needsUpdate = true;
+    if (this.dots.instanceColor) this.dots.instanceColor.needsUpdate = true;
   }
 
   setRing(p: THREE.Vector3 | null, scale: number, time: number) {
-    if (!p) { this.ring.visible = false; return; }
+    this.ring.visible = this.visible && !!p;
+    if (!p) return;
     this.ring.position.set(p.x, p.y + 0.08, p.z);
     this.ring.scale.setScalar(scale * (1 + Math.sin(time * 4) * 0.06));
   }
 
+  setEnd(p: THREE.Vector3 | null, scale: number, color: THREE.Color) {
+    this.endRing.visible = this.visible && !!p;
+    if (!p) return;
+    this.endRing.position.set(p.x, p.y + 0.06, p.z);
+    this.endRing.scale.setScalar(scale);
+    (this.endRing.material as THREE.MeshBasicMaterial).color.copy(color);
+  }
+
   setArc(points: THREE.Vector3[]) {
-    const n = Math.min(points.length, 200);
+    const n = Math.min(points.length, 400);
     for (let i = 0; i < n; i++) {
       this.arcPos[i * 3] = points[i].x;
       this.arcPos[i * 3 + 1] = points[i].y;

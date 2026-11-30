@@ -1,7 +1,7 @@
-// Core round logic: aiming, swinging, ball flight, camera and scoring.
+// Core round logic: aiming, shot power, swinging, ball flight, camera and scoring.
 
 import * as THREE from "three";
-import { BallSim } from "./physics/ball.ts";
+import { BallSim, SURFACES } from "./physics/ball.ts";
 import { CLUBS, suggestClub } from "./physics/clubs.ts";
 import { Course, SURFACE_LABEL } from "./physics/course.ts";
 import type { HoleDef } from "./holes/types.ts";
@@ -15,6 +15,21 @@ const SCORE_NAMES: Record<number, string> = {
   [-4]: "Condor!", [-3]: "Albatross!", [-2]: "Eagle!", [-1]: "Birdie!", 0: "Par", 1: "Bogey", 2: "Double Bogey", 3: "Triple Bogey",
 };
 
+const WHITE = new THREE.Color(0xffffff);
+const ROLL = new THREE.Color(0x8fd3f4);
+const SINK = new THREE.Color(0x7dffa0);
+const STOP = new THREE.Color(0xffd166);
+
+interface Preview {
+  /** Where the ball first touches down (full shots only). */
+  land: THREE.Vector3 | null;
+  /** Where the ball comes to rest. */
+  end: THREE.Vector3 | null;
+  holed: boolean;
+  carry: number;
+  total: number;
+}
+
 export class Game {
   private world: World;
   private hud: Hud;
@@ -26,6 +41,9 @@ export class Game {
   private phase: Phase = "aim";
   private aimYaw = 0;
   private clubIdx = 0;
+  /** Strength the player has chosen for this shot (0..1). */
+  private shotPower = 1;
+  /** How far the swing meter has filled. */
   private power = 0;
   private swingT = 0;
   private stroke = 1;
@@ -34,7 +52,9 @@ export class Game {
   private time = 0;
   private keys = new Set<string>();
   private previewDirty = true;
-  private previewLand: THREE.Vector3 | null = null;
+  private previewAge = 0;
+  private preview: Preview = { land: null, end: null, holed: false, carry: 0, total: 0 };
+  private lookAhead = false;
   private camLook = new THREE.Vector3();
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
@@ -43,6 +63,7 @@ export class Game {
   private usedControls = false;
   private holeIndex = 0;
   private holes: HoleDef[];
+  private sim!: BallSim;
 
   constructor(world: World, overlay: HTMLElement, holes: HoleDef[]) {
     this.world = world;
@@ -53,6 +74,9 @@ export class Game {
     this.aim = new AimView(world.scene);
     this.hud.on("prev", () => this.changeClub(1));
     this.hud.on("next", () => this.changeClub(-1));
+    this.hud.on("minus", () => this.nudgePower(-this.powerStep()));
+    this.hud.on("plus", () => this.nudgePower(this.powerStep()));
+    this.hud.on("look", () => this.toggleLook());
     this.bindInput();
   }
 
@@ -62,11 +86,16 @@ export class Game {
     const def = this.holes[index];
     this.course = new Course(def);
     this.world.loadHole(this.course);
-    if (!this.ball) this.ball = new BallSim(this.course);
-    else this.ball.setCourse(this.course);
+    if (!this.ball) {
+      this.ball = new BallSim(this.course);
+      this.sim = new BallSim(this.course);
+    } else {
+      this.ball.setCourse(this.course);
+      this.sim.setCourse(this.course);
+    }
     const ws = def.wind.speed;
-    this.ball.windX = Math.sin(def.wind.dir) * ws;
-    this.ball.windZ = -Math.cos(def.wind.dir) * ws;
+    this.ball.windX = this.sim.windX = Math.sin(def.wind.dir) * ws;
+    this.ball.windZ = this.sim.windZ = -Math.cos(def.wind.dir) * ws;
     const [px, pz] = def.pin;
     this.pin.place(px, this.course.pinHeight, pz);
     this.stroke = 1;
@@ -74,14 +103,17 @@ export class Game {
     this.hud.setStroke(1);
     this.ball.place(def.tee[0], def.tee[1]);
     this.aimYaw = Math.atan2(this.course.teeDir[0], -this.course.teeDir[1]);
-    this.clubIdx = suggestClub(this.distToPin(), false);
-    if (def.par >= 4) this.clubIdx = 0;
+    this.clubIdx = def.par >= 4 ? 0 : suggestClub(this.distToPin(), false);
     this.startAim(true);
   }
 
   private distToPin(): number {
     const [px, pz] = this.course.def.pin;
     return Math.hypot(this.ball.x - px, this.ball.z - pz);
+  }
+
+  private get club() {
+    return CLUBS[this.clubIdx];
   }
 
   private startAim(snapCamera = false) {
@@ -95,30 +127,67 @@ export class Game {
       this.aimYaw = Math.atan2(px - this.ball.x, -(pz - this.ball.z));
       this.clubIdx = suggestClub(this.distToPin(), onGreen || (this.ball.surface === "fringe" && this.distToPin() < 12));
     }
-    this.hud.setClub(CLUBS[this.clubIdx]);
+    this.shotPower = this.stroke === 1 && this.course.def.par >= 4 ? 1 : this.defaultPower();
+    this.hud.setClub(this.club);
     this.hud.setPower(0, false);
     this.hud.setStroke(this.stroke);
     this.ballView.setTrailOpacity(0);
+    this.lookAhead = false;
+    this.hud.setLook(false);
     this.previewDirty = true;
     this.aim.setVisible(true);
     if (snapCamera) this.updateCamera(1, true);
   }
 
+  /** A sensible starting strength: enough to reach the pin, never more than full. */
+  private defaultPower(): number {
+    const d = this.distToPin();
+    const club = this.club;
+    if (club.putter) {
+      // Flat-green estimate: v² = 2·a·d, aiming 40 cm past the cup.
+      const v = Math.sqrt(2 * SURFACES.green.roll * (d + 0.4));
+      return clampPower(v / club.speed);
+    }
+    return clampPower(Math.min(1, d / club.carry));
+  }
+
+  private powerStep(): number {
+    return this.club.putter ? 0.02 : 0.05;
+  }
+
+  private nudgePower(delta: number) {
+    if (this.phase !== "aim") return;
+    this.shotPower = clampPower(this.shotPower + delta);
+    this.previewDirty = true;
+    this.usedControls = true;
+  }
+
   private changeClub(delta: number) {
     if (this.phase !== "aim") return;
     this.clubIdx = (this.clubIdx + delta + CLUBS.length) % CLUBS.length;
-    this.hud.setClub(CLUBS[this.clubIdx]);
+    this.shotPower = this.defaultPower();
+    this.hud.setClub(this.club);
     this.previewDirty = true;
+  }
+
+  private toggleLook() {
+    if (this.phase !== "aim") return;
+    this.lookAhead = !this.lookAhead;
+    this.hud.setLook(this.lookAhead);
+    this.usedControls = true;
   }
 
   private bindInput() {
     const canvas = this.world.renderer.domElement;
     window.addEventListener("keydown", (e) => {
+      if (e.code === "ArrowUp" || e.code === "ArrowDown" || e.code === "Space") e.preventDefault();
       if (e.repeat) return;
       this.keys.add(e.code);
       if (e.code === "KeyQ") this.changeClub(1);
       if (e.code === "KeyE") this.changeClub(-1);
-      if (e.code === "Space") { e.preventDefault(); this.beginSwing(); }
+      if (e.code === "KeyF" || e.code === "KeyV") this.toggleLook();
+      if (e.code === "Escape" && this.lookAhead) this.toggleLook();
+      if (e.code === "Space") this.beginSwing();
     });
     window.addEventListener("keyup", (e) => {
       this.keys.delete(e.code);
@@ -130,13 +199,17 @@ export class Game {
       if (this.dragX === null || this.phase !== "aim") return;
       const dx = e.clientX - this.dragX;
       this.dragX = e.clientX;
-      this.aimYaw += dx * 0.0035 * (CLUBS[this.clubIdx].putter ? 0.4 : 1);
+      this.aimYaw += dx * 0.0035 * (this.club.putter ? 0.35 : 1);
       this.previewDirty = true;
       this.usedControls = true;
     });
     const up = () => { this.dragX = null; };
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      this.nudgePower((e.deltaY < 0 ? 1 : -1) * (this.club.putter ? 0.01 : 0.02));
+    }, { passive: false });
     // The power meter doubles as a touch swing button.
     const meter = this.hud.root.querySelector<HTMLElement>(".hud-meter")!;
     meter.addEventListener("pointerdown", (e) => { e.preventDefault(); this.beginSwing(); });
@@ -146,8 +219,10 @@ export class Game {
 
   private beginSwing() {
     if (this.phase !== "aim") return;
+    if (this.previewDirty) this.updatePreview();
     this.phase = "swing";
     this.swingT = 0;
+    this.power = 0;
     this.usedControls = true;
   }
 
@@ -157,54 +232,81 @@ export class Game {
   }
 
   private hit(power: number) {
-    const club = CLUBS[this.clubIdx];
+    const club = this.club;
     this.aim.setVisible(false);
+    this.lookAhead = false;
+    this.hud.setLook(false);
     this.ballView.clearTrail();
     this.ballView.setTrailOpacity(0.75);
-    this.ball.launch({
+    this.ball.launch(this.launchParams(power));
+    this.phase = "flight";
+    this.phaseT = 0;
+    this.hud.setPower(power, false);
+    if (club.putter) this.ballView.setTrailOpacity(0);
+  }
+
+  private launchParams(power: number) {
+    const club = this.club;
+    return {
       speed: club.speed * power,
       yaw: this.aimYaw,
       launchDeg: club.launch,
       backspin: club.spin * (0.5 + 0.5 * power),
       sidespin: 0,
-    });
-    this.phase = "flight";
-    this.phaseT = 0;
-    this.hud.setPower(power, false);
+    };
   }
 
   /** Test hook: hit the current club at a given power (0..1). */
-  debugHit(power: number) {
-    if (this.phase === "aim") this.hit(power);
+  debugHit(power?: number) {
+    if (this.phase === "aim") this.hit(power ?? this.shotPower);
+  }
+
+  /** Test hook: put the ball somewhere and start aiming. */
+  debugPlace(x: number, z: number) {
+    this.ball.place(x, z);
+    this.stroke = 2;
+    this.startAim(true);
+  }
+
+  debugLook() {
+    this.toggleLook();
   }
 
   get debugState() {
-    return { phase: this.phase, stroke: this.stroke, x: this.ball.x, z: this.ball.z, surface: this.ball.surface, toPin: this.distToPin() };
+    return {
+      phase: this.phase, stroke: this.stroke, x: this.ball.x, z: this.ball.z, surface: this.ball.surface,
+      toPin: this.distToPin(), power: this.shotPower, club: this.club.short, preview: this.preview,
+    };
   }
 
   update(dt: number) {
     this.time += dt;
     this.phaseT += dt;
-    const club = CLUBS[this.clubIdx];
+    this.previewAge += dt;
+    const club = this.club;
 
     if (this.phase === "aim") {
       let turn = 0;
       if (this.keys.has("ArrowLeft") || this.keys.has("KeyA")) turn -= 1;
       if (this.keys.has("ArrowRight") || this.keys.has("KeyD")) turn += 1;
+      const fine = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
       if (turn) {
-        const fine = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || club.putter;
-        this.aimYaw += turn * dt * (fine ? 0.18 : 0.75);
+        this.aimYaw += turn * dt * (fine || club.putter ? 0.16 : 0.7);
         this.previewDirty = true;
         this.usedControls = true;
       }
-      if (this.previewDirty) this.updatePreview();
+      let pw = 0;
+      if (this.keys.has("ArrowUp") || this.keys.has("KeyW")) pw += 1;
+      if (this.keys.has("ArrowDown") || this.keys.has("KeyS")) pw -= 1;
+      if (pw) this.nudgePower(pw * dt * (club.putter ? 0.18 : 0.4) * (fine ? 0.3 : 1));
+      // Re-simulating the shot costs a few ms, so do it at most ~12 times a second.
+      if (this.previewDirty && this.previewAge > 0.08) this.updatePreview();
     } else if (this.phase === "swing") {
+      // The meter fills towards the chosen strength and holds there.
       this.swingT += dt;
-      // Up to full power in 1.1 s, then back down.
-      const period = 2.2;
-      const ph = (this.swingT % period) / period;
-      this.power = ph < 0.5 ? ph * 2 : 2 - ph * 2;
-      this.hud.setPower(this.power, true);
+      this.power = Math.min(this.shotPower, this.swingT / 0.9);
+      const wobble = this.power >= this.shotPower ? Math.sin(this.time * 30) * 0.004 : 0;
+      this.hud.setPower(Math.min(1, this.power + wobble), true);
     } else if (this.phase === "flight") {
       const events = this.ball.step(dt);
       if (this.ball.state === "air") {
@@ -234,64 +336,101 @@ export class Game {
 
     // HUD.
     const surf = this.ball.surface;
-    this.hud.setDistance(this.distToPin(), SURFACE_LABEL[surf]);
+    this.hud.setDistance(this.distToPin(), this.phase === "flight" && this.ball.state === "air" ? "In the air" : SURFACE_LABEL[surf]);
     const def = this.course.def;
     this.hud.setWind(def.wind.speed, def.wind.dir - this.aimYaw);
     this.hud.showHint(!this.usedControls);
-    if (this.phase === "flight") this.ballView.setTrailOpacity(0.75);
-    else if (this.phase === "settle") this.ballView.setTrailOpacity(Math.max(0, 0.75 - this.phaseT * 0.7));
+    if (this.phase === "settle") this.ballView.setTrailOpacity(Math.max(0, 0.75 - this.phaseT * 0.7));
+    const pv = this.preview;
+    if (club.putter) {
+      this.hud.setShotPlan(this.shotPower, pv.holed ? "Putt · drops!" : "Putt rolls", `${pv.total.toFixed(1)} m`);
+    } else {
+      this.hud.setShotPlan(this.shotPower, "Carry · total", `${Math.round(pv.carry)} · ${Math.round(pv.total)} m`);
+    }
 
     this.updateCamera(dt, false);
     this.ballPos.set(this.ball.x, this.ball.y, this.ball.z);
     const gy = this.course.height(this.ball.x, this.ball.z);
-    this.ballView.update(this.ballPos, gy, this.world.camera, this.phase !== "holed");
-    this.pin.update(this.time, def.wind.dir, def.wind.speed, this.world.camera.position.distanceTo(this.pin.group.position));
-    this.aim.setRing(this.previewLand, 1 + this.world.camera.position.distanceTo(this.previewLand ?? this.ballPos) / 60, this.time);
+    const cam = this.world.camera;
+    this.ballView.update(this.ballPos, gy, cam, this.phase !== "holed");
+    this.pin.update(this.time, def.wind.dir, def.wind.speed, cam.position.distanceTo(this.pin.group.position));
+    if (pv.land) this.aim.setRing(pv.land, 1 + cam.position.distanceTo(pv.land) / 60, this.time);
+    else this.aim.setRing(null, 1, this.time);
+    if (pv.end) {
+      const s = club.putter ? 0.16 + cam.position.distanceTo(pv.end) / 120 : 1 + cam.position.distanceTo(pv.end) / 80;
+      this.aim.setEnd(pv.end, s, pv.holed ? SINK : club.putter ? STOP : ROLL);
+    } else this.aim.setEnd(null, 1, ROLL);
     this.world.sky.follow(this.phase === "flight" ? this.ballPos : this.camLook);
   }
 
-  /** Simulate a full-power shot (no wind) to show where the club carries. */
+  /**
+   * Simulate the chosen shot (with wind) from the ball's lie to show where it
+   * lands and how it rolls out. On the green this traces the putt's break.
+   */
   private updatePreview() {
     this.previewDirty = false;
-    const club = CLUBS[this.clubIdx];
-    const sim = new BallSim(this.course);
+    this.previewAge = 0;
+    const club = this.club;
+    const sim = this.sim;
     sim.place(this.ball.x, this.ball.z);
+    sim.launch(this.launchParams(this.shotPower));
     const dirX = Math.sin(this.aimYaw), dirZ = -Math.cos(this.aimYaw);
-    const dots: THREE.Vector3[] = [];
+    const dots: { p: THREE.Vector3; s: number; c: THREE.Color }[] = [];
     const arc: THREE.Vector3[] = [];
-    if (club.putter) {
-      const len = Math.min(Math.max(this.distToPin() + 1.5, 3), 22);
-      for (let d = 0.6; d < len; d += 0.6) {
-        const x = this.ball.x + dirX * d, z = this.ball.z + dirZ * d;
-        dots.push(new THREE.Vector3(x, this.course.height(x, z) - 0.03, z));
+    const pv: Preview = { land: null, end: null, holed: false, carry: 0, total: 0 };
+    const start = new THREE.Vector3(this.ball.x, this.ball.y, this.ball.z);
+
+    if (!club.putter) {
+      // A short dotted line off the ball so the aim is clear up close.
+      for (let t = 2; t <= 26; t += 2) {
+        const x = start.x + dirX * t, z = start.z + dirZ * t;
+        dots.push({ p: new THREE.Vector3(x, this.course.height(x, z), z), s: 0.9 - t * 0.015, c: WHITE });
       }
-      this.aim.setDots(dots, 0.18);
-      this.aim.setArc([]);
-      this.previewLand = null;
-      return;
     }
-    sim.launch({ speed: club.speed, yaw: this.aimYaw, launchDeg: club.launch, backspin: club.spin, sidespin: 0 });
-    let land: THREE.Vector3 | null = null;
+
+    // Flight.
     let k = 0;
-    while (sim.state === "air" && k < 2400) {
+    while (sim.state === "air" && k < 4000) {
       const ev = sim.step(1 / 120);
       if (k % 3 === 0) arc.push(new THREE.Vector3(sim.x, sim.y, sim.z));
       k++;
-      for (const e of ev) if (e.type === "land" || e.type === "water" || e.type === "oob") land = new THREE.Vector3(sim.x, sim.y, sim.z);
+      for (const e of ev) if (e.type === "land" || e.type === "water" || e.type === "oob") pv.land = new THREE.Vector3(e.x, 0, e.z);
     }
-    if (!land) land = new THREE.Vector3(sim.x, this.course.height(sim.x, sim.z), sim.z);
-    land.y = this.course.height(land.x, land.z);
-    const dist = Math.hypot(land.x - this.ball.x, land.z - this.ball.z);
-    const n = Math.min(this.aim.maxDots, Math.max(6, Math.floor(dist / 4)));
-    for (let i = 1; i <= n; i++) {
-      const t = (i / n) * Math.min(dist, 28);
-      const x = this.ball.x + dirX * t, z = this.ball.z + dirZ * t;
-      dots.push(new THREE.Vector3(x, this.course.height(x, z), z));
-      if (t >= 28) break;
+    if (!club.putter) {
+      if (!pv.land) pv.land = new THREE.Vector3(sim.x, 0, sim.z);
+      pv.land.y = this.course.height(pv.land.x, pv.land.z);
+      pv.carry = Math.hypot(pv.land.x - start.x, pv.land.z - start.z);
     }
-    this.aim.setDots(dots, 0.9);
+
+    // Bounce and roll: drop a dot every so often along the path.
+    const spacing = club.putter ? 0.22 : 1.6;
+    let lx = sim.x, lz = sim.z;
+    k = 0;
+    while (sim.moving && k < 6000) {
+      sim.step(1 / 120);
+      k++;
+      if (Math.hypot(sim.x - lx, sim.z - lz) >= spacing) {
+        lx = sim.x; lz = sim.z;
+        const gy = this.course.height(sim.x, sim.z);
+        dots.push({ p: new THREE.Vector3(sim.x, Math.max(sim.y - 0.0214, gy), sim.z), s: club.putter ? 0.17 : 0.55, c: ROLL });
+      }
+    }
+    pv.holed = sim.state === "holed";
+    if (sim.state === "rest" || sim.state === "holed") {
+      pv.end = new THREE.Vector3(sim.x, this.course.height(sim.x, sim.z), sim.z);
+      pv.total = Math.hypot(sim.x - start.x, sim.z - start.z);
+    } else {
+      pv.total = pv.carry;
+    }
+    if (club.putter) {
+      // Fade the putt line from white at the ball to the result colour.
+      const n = dots.length;
+      const endC = pv.holed ? SINK : STOP;
+      dots.forEach((d, i) => { d.c = WHITE.clone().lerp(endC, n > 1 ? i / (n - 1) : 1); });
+    }
+    this.aim.setDots(dots);
     this.aim.setArc(arc);
-    this.previewLand = land;
+    this.preview = pv;
   }
 
   private onPenalty(msg: string) {
@@ -313,14 +452,33 @@ export class Game {
 
   private updateCamera(dt: number, snap: boolean) {
     const cam = this.world.camera;
-    const club = CLUBS[this.clubIdx];
+    const club = this.club;
     const b = this.tmp.set(this.ball.x, this.ball.y, this.ball.z);
     const want = this.tmp2;
     const look = new THREE.Vector3();
     let k = 1 - Math.exp(-dt * 5);
+    const dx = Math.sin(this.aimYaw), dz = -Math.cos(this.aimYaw);
+    const aiming = this.phase === "aim" || this.phase === "swing";
 
-    if (this.phase === "aim" || this.phase === "swing" || (this.phase === "settle" && this.phaseT > 0.6)) {
-      const dx = Math.sin(this.aimYaw), dz = -Math.cos(this.aimYaw);
+    if (aiming && this.lookAhead) {
+      const pv = this.preview;
+      if (club.putter) {
+        // High view behind the ball that shows the whole putt and its break.
+        const end = pv.end ?? new THREE.Vector3(b.x + dx * 4, b.y, b.z + dz * 4);
+        const len = Math.max(2, Math.hypot(end.x - b.x, end.z - b.z));
+        const mx = (b.x + end.x) / 2, mz = (b.z + end.z) / 2;
+        want.set(b.x - dx * (1.5 + len * 0.25), b.y + 2.5 + len * 0.45, b.z - dz * (1.5 + len * 0.25));
+        look.set(mx, this.course.height(mx, mz), mz);
+      } else {
+        // Hover behind and above the landing spot, looking down at it.
+        const target = pv.land ?? new THREE.Vector3(b.x + dx * 100, b.y, b.z + dz * 100);
+        const end = pv.end ?? target;
+        const mx = (target.x + end.x) / 2, mz = (target.z + end.z) / 2;
+        want.set(target.x - dx * 32, target.y + 22, target.z - dz * 32);
+        look.set(mx, this.course.height(mx, mz), mz);
+      }
+      k = 1 - Math.exp(-dt * 3);
+    } else if (aiming || (this.phase === "settle" && this.phaseT > 0.6)) {
       const putt = !!club.putter;
       const back = putt ? 2.6 : 6.5;
       const up = putt ? 1.0 : 2.3;
@@ -332,10 +490,10 @@ export class Game {
       if (this.phaseT < 0.35 && this.phase === "flight") {
         want.copy(cam.position);
       } else {
-        const dx = hv > 0.5 ? this.ball.vx / hv : Math.sin(this.aimYaw);
-        const dz = hv > 0.5 ? this.ball.vz / hv : -Math.cos(this.aimYaw);
-        const back = CLUBS[this.clubIdx].putter ? 3 : 14;
-        want.set(b.x - dx * back, b.y + (CLUBS[this.clubIdx].putter ? 1.4 : 4.5), b.z - dz * back);
+        const fx = hv > 0.5 ? this.ball.vx / hv : dx;
+        const fz = hv > 0.5 ? this.ball.vz / hv : dz;
+        const back = club.putter ? 3 : 14;
+        want.set(b.x - fx * back, b.y + (club.putter ? 1.4 : 4.5), b.z - fz * back);
       }
       look.copy(b);
       k = 1 - Math.exp(-dt * 2.8);
@@ -353,4 +511,8 @@ export class Game {
     else { cam.position.lerp(want, k); this.camLook.lerp(look, k); }
     cam.lookAt(this.camLook);
   }
+}
+
+function clampPower(p: number): number {
+  return Math.min(1, Math.max(0.05, p));
 }

@@ -39,19 +39,31 @@ export class Hud {
           </div>
           <button class="hud-clubbtn" data-k="next" aria-label="Next club">›</button>
         </div>
-        <div class="hud-meter" data-k="meter">
-          <div class="hud-meter-fill" data-k="fill"></div>
-          <div class="hud-meter-label"><span>Hold <kbd>Space</kbd> · release to hit</span></div>
+        <div class="hud-swing">
+          <div class="hud-swing-row">
+            <button class="hud-btn hud-look" data-k="look" aria-pressed="false" title="Look at where the ball lands (F)">Look ahead <kbd>F</kbd></button>
+            <div class="hud-power">
+              <button class="hud-btn hud-pwr" data-k="minus" aria-label="Less power">−</button>
+              <div class="hud-power-read"><span class="hud-kicker">Power</span><b data-k="pct">100%</b></div>
+              <button class="hud-btn hud-pwr" data-k="plus" aria-label="More power">+</button>
+            </div>
+            <div class="hud-plan"><span class="hud-kicker" data-k="planLabel">Carry</span><b data-k="plan">–</b></div>
+          </div>
+          <div class="hud-meter" data-k="meter">
+            <div class="hud-meter-fill" data-k="fill"></div>
+            <div class="hud-meter-target" data-k="target"></div>
+            <div class="hud-meter-label"><span>Hold <kbd>Space</kbd> · release to hit</span></div>
+          </div>
         </div>
       </div>
       <div class="hud-toast" data-k="toast"></div>
-      <div class="hud-hint" data-k="hint">← → aim · Q / E club · hold Space to swing</div>
+      <div class="hud-hint" data-k="hint">← → aim · ↑ ↓ power · Q / E club · F look ahead · hold Space to swing</div>
     `;
     parent.appendChild(this.root);
     this.root.querySelectorAll<HTMLElement>("[data-k]").forEach((e) => (this.el[e.dataset.k!] = e));
   }
 
-  on(name: "prev" | "next", fn: () => void) {
+  on(name: "prev" | "next" | "minus" | "plus" | "look", fn: () => void) {
     this.el[name].addEventListener("click", (e) => { e.stopPropagation(); fn(); });
     this.el[name].addEventListener("pointerdown", (e) => e.stopPropagation());
   }
@@ -85,6 +97,19 @@ export class Hud {
   setPower(p: number, active: boolean) {
     this.el.fill.style.transform = `scaleX(${p})`;
     this.el.meter.classList.toggle("active", active);
+  }
+
+  /** The chosen shot strength and what it is expected to do. */
+  setShotPlan(power: number, label: string, value: string) {
+    this.el.pct.textContent = `${Math.round(power * 100)}%`;
+    this.el.target.style.left = `${power * 100}%`;
+    this.el.planLabel.textContent = label;
+    this.el.plan.textContent = value;
+  }
+
+  setLook(on: boolean) {
+    this.el.look.classList.toggle("on", on);
+    this.el.look.setAttribute("aria-pressed", String(on));
   }
 
   showHint(show: boolean) {
