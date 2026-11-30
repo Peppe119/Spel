@@ -52,12 +52,12 @@ export class Hud {
           <div class="hud-meter" data-k="meter">
             <div class="hud-meter-fill" data-k="fill"></div>
             <div class="hud-meter-target" data-k="target"></div>
-            <div class="hud-meter-label"><span>Hold <kbd>Space</kbd> · release to hit</span></div>
+            <div class="hud-meter-label"><span>Hold <kbd>Space</kbd> · let go on the red line</span></div>
           </div>
         </div>
       </div>
       <div class="hud-toast" data-k="toast"></div>
-      <div class="hud-hint" data-k="hint">← → aim · ↑ ↓ power · Q / E club · F look ahead · hold Space to swing</div>
+      <div class="hud-hint" data-k="hint">← → aim · ↑ ↓ power · Q / E club · F look ahead · hold Space, let go on the red line</div>
     `;
     parent.appendChild(this.root);
     this.root.querySelectorAll<HTMLElement>("[data-k]").forEach((e) => (this.el[e.dataset.k!] = e));

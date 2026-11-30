@@ -15,6 +15,9 @@ const SCORE_NAMES: Record<number, string> = {
   [-4]: "Condor!", [-3]: "Albatross!", [-2]: "Eagle!", [-1]: "Birdie!", 0: "Par", 1: "Bogey", 2: "Double Bogey", 3: "Triple Bogey",
 };
 
+/** Seconds for the swing meter to go 0 → 100 % → 0. */
+const SWING_PERIOD = 2.0;
+
 const WHITE = new THREE.Color(0xffffff);
 const ROLL = new THREE.Color(0x8fd3f4);
 const SINK = new THREE.Color(0x7dffa0);
@@ -228,7 +231,11 @@ export class Game {
 
   private releaseSwing() {
     if (this.phase !== "swing") return;
-    this.hit(Math.max(0.03, this.power));
+    const p = Math.max(0.03, this.power);
+    const miss = p - this.shotPower;
+    if (Math.abs(miss) <= 0.02) this.hud.toast("Perfect!", 1100);
+    else this.hud.toast(`${miss > 0 ? "Too strong" : "Too weak"} ${miss > 0 ? "+" : "−"}${Math.round(Math.abs(miss) * 100)}%`, 1300);
+    this.hit(p);
   }
 
   private hit(power: number) {
@@ -302,11 +309,12 @@ export class Game {
       // Re-simulating the shot costs a few ms, so do it at most ~12 times a second.
       if (this.previewDirty && this.previewAge > 0.08) this.updatePreview();
     } else if (this.phase === "swing") {
-      // The meter fills towards the chosen strength and holds there.
+      // The meter runs up to 100 % and back down again. The player has to
+      // let go on the red line: the shot uses wherever the meter is.
       this.swingT += dt;
-      this.power = Math.min(this.shotPower, this.swingT / 0.9);
-      const wobble = this.power >= this.shotPower ? Math.sin(this.time * 30) * 0.004 : 0;
-      this.hud.setPower(Math.min(1, this.power + wobble), true);
+      const ph = (this.swingT % SWING_PERIOD) / SWING_PERIOD;
+      this.power = ph < 0.5 ? ph * 2 : 2 - ph * 2;
+      this.hud.setPower(this.power, true);
     } else if (this.phase === "flight") {
       const events = this.ball.step(dt);
       if (this.ball.state === "air") {
