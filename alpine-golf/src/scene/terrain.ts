@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import type { Course, Surface } from "../physics/course.ts";
 import { mulberry32, smoothstep } from "./noise.ts";
+import { Water } from "./water.ts";
 
 export interface TerrainQuality {
   /** Metres between vertices of the detailed terrain. */
@@ -192,7 +193,7 @@ export interface TerrainBuild {
   near: THREE.Mesh;
   far: THREE.Mesh;
   peaks: THREE.Mesh;
-  water?: THREE.Mesh;
+  water?: Water;
   grid: HeightGrid;
   farGrid: HeightGrid;
   center: THREE.Vector3;
@@ -257,17 +258,7 @@ export function buildTerrain(course: Course, q: TerrainQuality, haze: THREE.Colo
 
   const peaks = buildPeakRing(course, cx, cz, haze);
 
-  let water: THREE.Mesh | undefined;
-  if (course.def.waterLevel !== undefined) {
-    const wg = new THREE.PlaneGeometry(w + 400, d + 400, 1, 1);
-    wg.rotateX(-Math.PI / 2);
-    const wm = new THREE.MeshStandardMaterial({
-      color: 0x2f9bb0, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.88,
-    });
-    water = new THREE.Mesh(wg, wm);
-    water.position.set(cx, course.def.waterLevel, cz);
-    water.receiveShadow = true;
-  }
+  const water = course.def.waterLevel !== undefined ? new Water(grid, course.def.waterLevel) : undefined;
 
   return {
     near, far, peaks, water, grid, farGrid, center: new THREE.Vector3(cx, course.height(cx, cz), cz),
@@ -275,7 +266,7 @@ export function buildTerrain(course: Course, q: TerrainQuality, haze: THREE.Colo
       nearGeo.dispose(); nearMat.dispose(); tex.dispose();
       farGeo.dispose(); farMat.dispose();
       peaks.geometry.dispose(); (peaks.material as THREE.Material).dispose();
-      if (water) { water.geometry.dispose(); (water.material as THREE.Material).dispose(); }
+      water?.dispose();
     },
   };
 }

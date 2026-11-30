@@ -189,6 +189,11 @@ export class BallSim {
     const feel = SURFACES[surf];
     const vn = this.vx * n.x + this.vy * n.y + this.vz * n.z;
     if (vn >= 0) return;
+    if (this.course.isDrop(this.x, this.z, this.y)) {
+      this.state = "oob";
+      this.events.push({ type: "oob", x: this.x, z: this.z });
+      return;
+    }
     if (!this.hasLanded) {
       this.hasLanded = true;
       this.events.push({ type: "land", surface: surf, x: this.x, z: this.z });
@@ -236,10 +241,10 @@ export class BallSim {
       this.events.push({ type: "water", x: this.x, z: this.z });
       return;
     }
-    // Gravity along the slope.
-    const gx = -G * n.y * n.x;
-    const gy = -G * (n.y * n.y - 1);
-    const gz = -G * n.y * n.z;
+    // Gravity along the slope: g - (g·n)n with g = (0, -G, 0), so it points downhill.
+    const gx = G * n.y * n.x;
+    const gy = -G * (1 - n.y * n.y);
+    const gz = G * n.y * n.z;
     const sp = Math.hypot(this.vx, this.vy, this.vz);
     const slopeAcc = Math.hypot(gx, gy, gz);
     if (sp < 0.06 && slopeAcc < feel.roll * 1.15) {
@@ -265,7 +270,7 @@ export class BallSim {
     const gh = c.height(nx, nz);
     this.x = nx; this.z = nz;
 
-    if (!c.inBounds(this.x, this.z)) {
+    if (!c.inBounds(this.x, this.z) || c.isDrop(this.x, this.z, gh)) {
       this.state = "oob";
       this.events.push({ type: "oob", x: this.x, z: this.z });
       return;

@@ -6,6 +6,7 @@ import { QUALITY, type Quality } from "../settings.ts";
 import { Sky } from "./sky.ts";
 import { buildTerrain, type TerrainBuild } from "./terrain.ts";
 import { buildForest, type Forest } from "./trees.ts";
+import { CloudSea } from "./clouds.ts";
 
 export class World {
   readonly renderer: THREE.WebGLRenderer;
@@ -14,6 +15,7 @@ export class World {
   readonly sky: Sky;
   terrain?: TerrainBuild;
   forest?: Forest;
+  clouds?: CloudSea;
   quality: Quality;
 
   constructor(canvas: HTMLCanvasElement, quality: Quality) {
@@ -51,7 +53,18 @@ export class World {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.terrain = buildTerrain(course, { spacing: q.spacing, texSize: q.texSize, farRes: q.farRes }, this.sky.palette.haze, Math.min(8, maxAniso));
     this.scene.add(this.terrain.near, this.terrain.far, this.terrain.peaks);
-    if (this.terrain.water) this.scene.add(this.terrain.water);
+    const sky = this.sky;
+    const p = sky.palette;
+    if (this.terrain.water) {
+      this.terrain.water.setLighting(sky.sunDir, p.sun, p.top, p.horizon);
+      this.scene.add(this.terrain.water.mesh);
+    }
+    if (def.cloudLevel !== undefined) {
+      const c = this.terrain.center;
+      this.clouds = new CloudSea(def.cloudLevel, c.x, c.z);
+      this.clouds.setLighting(sky.sunDir, p.sun, p.haze, p.hemiSky);
+      this.scene.add(this.clouds.group);
+    }
     this.forest = buildForest(course, this.terrain.farGrid, q.nearTrees * def.trees, q.farTrees, q.shadows);
     this.scene.add(this.forest.near, this.forest.far);
   }
@@ -59,15 +72,26 @@ export class World {
   unloadHole() {
     if (this.terrain) {
       this.scene.remove(this.terrain.near, this.terrain.far, this.terrain.peaks);
-      if (this.terrain.water) this.scene.remove(this.terrain.water);
+      if (this.terrain.water) this.scene.remove(this.terrain.water.mesh);
       this.terrain.dispose();
       this.terrain = undefined;
+    }
+    if (this.clouds) {
+      this.scene.remove(this.clouds.group);
+      this.clouds.dispose();
+      this.clouds = undefined;
     }
     if (this.forest) {
       this.scene.remove(this.forest.near, this.forest.far);
       this.forest.dispose();
       this.forest = undefined;
     }
+  }
+
+  /** Animate water and clouds. */
+  update(time: number) {
+    this.terrain?.water?.update(time);
+    this.clouds?.update(time);
   }
 
   render() {

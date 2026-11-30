@@ -38,6 +38,15 @@ export interface HoleDef {
   waterLevel?: number;
   /** Terrain above this height becomes snow. */
   snowLine?: number;
+  /** Snowfields that cover even the fairway (a hazard). */
+  snowPatches?: Bunker[];
+  /**
+   * Cliff / ridge holes: landing more than this many metres below the
+   * fairway line counts as out of bounds (the ball fell off the mountain).
+   */
+  oobDrop?: number;
+  /** Height of a sea of clouds drawn below the course. */
+  cloudLevel?: number;
   /** Rectangle the ball must stay inside (x0, z0, x1, z1); outside = out of bounds. */
   playBounds: [number, number, number, number];
   /**

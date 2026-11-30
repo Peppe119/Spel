@@ -28,6 +28,8 @@ export class Course {
   readonly teeDir: Vec2;
   /** World bounds of the detailed terrain mesh. */
   readonly extent: [number, number, number, number];
+  /** Terrain height sampled along the fairway line (for cliff drops). */
+  private lineH: Float32Array = new Float32Array(0);
 
   constructor(def: HoleDef) {
     this.def = def;
@@ -54,9 +56,59 @@ export class Course {
     const s = 0.008 + (this.noise.noise(5.3, def.seed * 0.11) * 0.5 + 0.5) * 0.01;
     this.greenTilt = [Math.cos(a) * s, Math.sin(a) * s];
 
+    if (def.oobDrop !== undefined) {
+      const n = 96;
+      this.lineH = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const [px, pz] = this.pointAlong(i / (n - 1));
+        this.lineH[i] = this.height(px, pz);
+      }
+    }
+
     const [x0, z0, x1, z1] = def.playBounds;
     const m = 140;
     this.extent = [Math.min(x0, x1) - m, Math.min(z0, z1) - m, Math.max(x0, x1) + m, Math.max(z0, z1) + m];
+  }
+
+  /** Point on the fairway line at progress t (0..1). */
+  pointAlong(t: number): [number, number] {
+    const d = clamp(t, 0, 1) * this.totalLen;
+    for (const s of this.segs) {
+      if (d <= s.start + s.len || s === this.segs[this.segs.length - 1]) {
+        const k = clamp((d - s.start) / s.len, 0, 1);
+        return [s.ax + s.dx * k, s.az + s.dz * k];
+      }
+    }
+    return [this.def.tee[0], this.def.tee[1]];
+  }
+
+  /** True when a spot is far below the fairway line: the ball fell off a cliff or ridge. */
+  isDrop(x: number, z: number, h: number): boolean {
+    if (this.def.oobDrop === undefined) return false;
+    const [gx, gz] = this.def.green.center;
+    const sc = this.sculpt(x, z);
+    let ref: number;
+    if (this.greenE(x, z) < 1.6 || Math.hypot(x - gx, z - gz) < sc.distFairway) {
+      ref = this.greenH;
+    } else {
+      const f = sc.along * (this.lineH.length - 1);
+      const i = Math.min(Math.floor(f), this.lineH.length - 2);
+      ref = this.lineH[i] + (this.lineH[i + 1] - this.lineH[i]) * (f - i);
+    }
+    return h < ref - this.def.oobDrop;
+  }
+
+  /** Inside one of the hole's snowfields? */
+  inSnowPatch(x: number, z: number): boolean {
+    for (const b of this.def.snowPatches ?? []) {
+      const r = b.rot ?? 0;
+      const dx = x - b.center[0], dz = z - b.center[1];
+      const c = Math.cos(r), s = Math.sin(r);
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      const wob = 1 + 0.18 * this.noise.noise(x * 0.06 + 70, z * 0.06);
+      if (Math.sqrt((lx / b.rx) ** 2 + (lz / b.rz) ** 2) * wob < 1) return true;
+    }
+    return false;
   }
 
   /** Distance to the fairway line and progress along it. */
@@ -164,16 +216,18 @@ export class Course {
     if (ge <= 1 + 2.2 / Math.min(def.green.rx, def.green.rz)) return "fringe";
     if (this.isTee(x, z)) return "tee";
     if (def.waterLevel !== undefined && h < def.waterLevel) return "water";
-    const sc = this.sculpt(x, z);
-    const edge = this.noise.noise(x * 0.05, z * 0.05) * 2.2;
-    if (sc.distFairway < def.fairwayWidth * 0.5 + edge && sc.along > 0.02) return "fairway";
-    if (def.snowLine !== undefined && h > def.snowLine + this.noise.noise(x * 0.03, z * 0.03) * 8) return "snow";
+    if (this.inSnowPatch(x, z)) return "snow";
     if (slope === undefined) {
       const hx = this.height(x + 0.5, z) - h;
       const hz = this.height(x, z + 0.5) - h;
       slope = Math.hypot(hx, hz) / 0.5;
     }
+    // Cliffs and steep banks are rock, whatever else is painted there.
     if (slope > 0.85) return "rock";
+    const sc = this.sculpt(x, z);
+    const edge = this.noise.noise(x * 0.05, z * 0.05) * 2.2;
+    if (sc.distFairway < def.fairwayWidth * 0.5 + edge && sc.along > 0.02 && slope < 0.45) return "fairway";
+    if (def.snowLine !== undefined && h > def.snowLine + this.noise.noise(x * 0.03, z * 0.03) * 8) return "snow";
     return "rough";
   }
 

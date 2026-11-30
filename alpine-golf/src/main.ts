@@ -23,14 +23,13 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => set
 async function boot() {
   await nextFrame();
   const world = new World(canvas, settings.quality);
-  const game = new Game(world, overlay, HOLES);
-  const t0 = performance.now();
-  game.loadHole(0);
+  const loadingText = loading.querySelector<HTMLElement>(".loading-text")!;
+  const game = new Game(world, overlay, HOLES, (text) => {
+    if (text) loadingText.textContent = text;
+    loading.classList.toggle("done", text === null);
+  });
   (window as unknown as { __golf: Game }).__golf = game;
-  console.info(`Hole built in ${Math.round(performance.now() - t0)} ms`);
-  // Compile shaders before the first visible frame.
-  world.renderer.compile(world.scene, world.camera);
-  loading.classList.add("done");
+  await game.loadHole(0);
 
   let last = performance.now();
   const loop = (now: number) => {

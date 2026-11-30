@@ -13,12 +13,17 @@ export class Hud {
     this.root.innerHTML = `
       <div class="hud-top">
         <div class="hud-card hud-hole">
-          <div class="hud-kicker">Hole <b data-k="hole">1</b> · Par <b data-k="par">4</b></div>
-          <div class="hud-title" data-k="name">Meadow Opener</div>
+          <button class="hud-holebtn" data-k="holePrev" aria-label="Previous hole" title="Practice: previous hole">‹</button>
+          <div>
+            <div class="hud-kicker">Hole <b data-k="hole">1</b><span data-k="of">/9</span> · Par <b data-k="par">4</b></div>
+            <div class="hud-title" data-k="name">Meadow Opener</div>
+          </div>
+          <button class="hud-holebtn" data-k="holeNext" aria-label="Next hole" title="Practice: next hole">›</button>
         </div>
         <div class="hud-card hud-stroke">
           <div class="hud-kicker">Stroke</div>
           <div class="hud-big" data-k="stroke">1</div>
+          <div class="hud-total">Total <b data-k="total">E</b></div>
         </div>
         <div class="hud-card hud-wind">
           <div class="hud-kicker">Wind</div>
@@ -63,15 +68,20 @@ export class Hud {
     this.root.querySelectorAll<HTMLElement>("[data-k]").forEach((e) => (this.el[e.dataset.k!] = e));
   }
 
-  on(name: "prev" | "next" | "minus" | "plus" | "look", fn: () => void) {
+  on(name: "prev" | "next" | "minus" | "plus" | "look" | "holePrev" | "holeNext", fn: () => void) {
     this.el[name].addEventListener("click", (e) => { e.stopPropagation(); fn(); });
     this.el[name].addEventListener("pointerdown", (e) => e.stopPropagation());
   }
 
-  setHole(n: number, par: number, name: string) {
+  setHole(n: number, par: number, name: string, of: number) {
     this.el.hole.textContent = String(n);
+    this.el.of.textContent = `/${of}`;
     this.el.par.textContent = String(par);
     this.el.name.textContent = name;
+  }
+
+  setTotal(toPar: number) {
+    this.el.total.textContent = toPar === 0 ? "E" : toPar > 0 ? `+${toPar}` : String(toPar);
   }
 
   setStroke(n: number) {

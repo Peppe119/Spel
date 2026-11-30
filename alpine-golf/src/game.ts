@@ -75,11 +75,16 @@ export class Game {
   private usedControls = false;
   private holeIndex = 0;
   private holes: HoleDef[];
+  /** Strokes per hole this round (undefined = not finished yet). */
+  private scores: (number | undefined)[] = [];
+  private loading = false;
+  private setLoading: (text: string | null) => void;
   private sim!: BallSim;
 
-  constructor(world: World, overlay: HTMLElement, holes: HoleDef[]) {
+  constructor(world: World, overlay: HTMLElement, holes: HoleDef[], setLoading: (text: string | null) => void) {
     this.world = world;
     this.holes = holes;
+    this.setLoading = setLoading;
     this.hud = new Hud(overlay);
     this.ballView = new BallView(world.scene);
     this.pin = new PinView(world.scene);
@@ -89,12 +94,32 @@ export class Game {
     this.hud.on("minus", () => this.nudgePower(-this.powerStep()));
     this.hud.on("plus", () => this.nudgePower(this.powerStep()));
     this.hud.on("look", () => this.toggleLook());
+    this.hud.on("holePrev", () => this.jumpHole(-1));
+    this.hud.on("holeNext", () => this.jumpHole(1));
     this.bindInput();
   }
 
   /** Builds the hole (heavy) and puts the ball on the tee. */
-  loadHole(index: number) {
+  /** Shows the loading screen, builds the hole (heavy), then tees up. */
+  async loadHole(index: number) {
+    if (this.loading) return;
+    this.loading = true;
+    const def = this.holes[index];
+    this.setLoading(`Hole ${def.id} · ${def.name}`);
+    // Let the loading screen paint before the heavy work.
+    await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 220)));
+    this.buildHole(index);
+    this.world.renderer.compile(this.world.scene, this.world.camera);
+    this.setLoading(null);
+    this.loading = false;
+    const c = this.course;
+    this.hud.toast(`Hole ${def.id} · Par ${def.par} · ${Math.round(c.length)} m`, 2600);
+  }
+
+  private buildHole(index: number) {
+    if (index === 0 && this.scores.every((s) => s !== undefined) && this.scores.length) this.scores = [];
     this.holeIndex = index;
+    this.scores[index] = undefined;
     const def = this.holes[index];
     this.course = new Course(def);
     this.world.loadHole(this.course);
@@ -111,12 +136,26 @@ export class Game {
     const [px, pz] = def.pin;
     this.pin.place(px, this.course.pinHeight, pz);
     this.stroke = 1;
-    this.hud.setHole(def.id, def.par, def.name);
+    this.hud.setHole(def.id, def.par, def.name, this.holes.length);
     this.hud.setStroke(1);
+    this.hud.setTotal(this.toPar());
     this.ball.place(def.tee[0], def.tee[1]);
     this.aimYaw = Math.atan2(this.course.teeDir[0], -this.course.teeDir[1]);
     this.clubIdx = def.par >= 4 ? 0 : suggestClub(this.distToPin(), false);
     this.startAim(true);
+  }
+
+  /** Score relative to par over the finished holes. */
+  private toPar(): number {
+    let t = 0;
+    this.scores.forEach((s, i) => { if (s !== undefined) t += s - this.holes[i].par; });
+    return t;
+  }
+
+  /** Practice: jump to another hole. */
+  private jumpHole(delta: number) {
+    if (this.loading || this.phase === "flight") return;
+    void this.loadHole((this.holeIndex + delta + this.holes.length) % this.holes.length);
   }
 
   private distToPin(): number {
@@ -137,16 +176,25 @@ export class Game {
     if (this.stroke > 1 || onGreen) {
       const [px, pz] = this.course.def.pin;
       this.aimYaw = Math.atan2(px - this.ball.x, -(pz - this.ball.z));
-      this.clubIdx = suggestClub(this.distToPin(), onGreen || (this.ball.surface === "fringe" && this.distToPin() < 12));
+      this.clubIdx = suggestClub(this.distToPin(), onGreen || (this.ball.surface === "fringe" && this.distToPin() < 20));
     }
-    this.shotPower = this.stroke === 1 && this.course.def.par >= 4 ? 1 : this.defaultPower();
+    if (this.stroke === 1 && this.course.def.par >= 4) {
+      this.shotPower = 1;
+      this.updatePreview();
+    } else {
+      this.autoPower();
+      // Uphill or into the wind: if full power still comes up short, take more club.
+      while (!this.club.putter && this.clubIdx > 0 && this.shotPower >= 1 && this.preview.carry < this.distToPin() * 0.93) {
+        this.clubIdx--;
+        this.autoPower();
+      }
+    }
     this.hud.setClub(this.club);
     this.hud.setPower(0, false);
     this.hud.setStroke(this.stroke);
     this.ballView.setTrailOpacity(0);
     this.lookAhead = false;
     this.hud.setLook(false);
-    this.previewDirty = true;
     this.aim.setVisible(true);
     if (snapCamera) this.updateCamera(1, true);
   }
@@ -163,6 +211,29 @@ export class Game {
     return clampPower(Math.min(1, d / club.carry));
   }
 
+  /**
+   * Pick the strength that carries the ball to the pin (or rolls a putt just
+   * past it), by simulating the real shot a few times: elevation, wind and
+   * slope are all accounted for. The player can still change it.
+   */
+  private autoPower() {
+    const d = this.distToPin();
+    const putt = !!this.club.putter;
+    this.shotPower = this.defaultPower();
+    for (let i = 0; i < 4; i++) {
+      this.updatePreview();
+      const got = putt ? this.preview.total : this.preview.carry;
+      if (got < 0.5) break;
+      // Distance grows with speed² for soft shots and putts, ~speed for full shots.
+      const ratio = Math.min(2, Math.max(0.5, (putt ? d + 0.4 : d * 0.97) / got));
+      if (Math.abs(ratio - 1) < 0.015) break;
+      const next = clampPower(this.shotPower * (putt || got < 60 ? Math.sqrt(ratio) : ratio));
+      if (next === this.shotPower) break;
+      this.shotPower = next;
+    }
+    this.updatePreview();
+  }
+
   private powerStep(): number {
     return this.club.putter ? 0.02 : 0.05;
   }
@@ -177,9 +248,8 @@ export class Game {
   private changeClub(delta: number) {
     if (this.phase !== "aim") return;
     this.clubIdx = (this.clubIdx + delta + CLUBS.length) % CLUBS.length;
-    this.shotPower = this.defaultPower();
+    this.autoPower();
     this.hud.setClub(this.club);
-    this.previewDirty = true;
   }
 
   private toggleLook() {
@@ -296,6 +366,10 @@ export class Game {
     this.startAim(true);
   }
 
+  debugHole(i: number) {
+    return this.loadHole(i);
+  }
+
   debugLook() {
     this.toggleLook();
   }
@@ -308,7 +382,9 @@ export class Game {
   }
 
   update(dt: number) {
+    if (this.loading || !this.course) return;
     this.time += dt;
+    this.world.update(this.time);
     this.phaseT += dt;
     this.previewAge += dt;
     const club = this.club;
@@ -358,7 +434,7 @@ export class Game {
       }
     } else if (this.phase === "holed") {
       if (this.phaseT > 4.5) {
-        this.loadHole((this.holeIndex + 1) % this.holes.length);
+        void this.loadHole((this.holeIndex + 1) % this.holes.length);
       }
     }
 
@@ -473,9 +549,16 @@ export class Game {
     const par = this.course.def.par;
     const diff = this.stroke - par;
     const name = this.stroke === 1 ? "Hole in one!" : SCORE_NAMES[diff] ?? `+${diff}`;
+    this.scores[this.holeIndex] = this.stroke;
+    this.hud.setTotal(this.toPar());
     this.hud.toast(name, 3800, true);
     this.phase = "holed";
     this.phaseT = 0;
+    if (this.holeIndex === this.holes.length - 1 && this.scores.filter((s) => s !== undefined).length === this.holes.length) {
+      const total = this.scores.reduce<number>((a, s) => a + (s ?? 0), 0);
+      const tp = this.toPar();
+      window.setTimeout(() => this.hud.toast(`Round complete: ${total} (${fmtPar(tp)})`, 4000, false), 2200);
+    }
   }
 
   private updateCamera(dt: number, snap: boolean) {
@@ -508,10 +591,21 @@ export class Game {
       k = 1 - Math.exp(-dt * 3);
     } else if (aiming || (this.phase === "settle" && this.phaseT > 0.6)) {
       const putt = !!club.putter;
-      const back = putt ? 2.6 : 6.5;
-      const up = putt ? 1.0 : 2.3;
+      // Rise up when the target is far below (cliff tees) so you see over the edge.
+      const below = !putt && this.preview.land ? Math.max(0, b.y - this.preview.land.y - 6) : 0;
+      const back = putt ? 2.6 : 6.5 + below * 0.12;
+      const up = putt ? 1.0 : 2.3 + below * 0.18;
       want.set(b.x - dx * back, b.y + up, b.z - dz * back);
       look.set(b.x + dx * (putt ? 4 : 30), b.y + (putt ? -0.3 : 1.5), b.z + dz * (putt ? 4 : 30));
+      const land = this.preview.land;
+      if (!putt && land && aiming) {
+        // Tilt towards the landing area: down off a cliff tee, up a hill.
+        const dist = Math.hypot(land.x - b.x, land.z - b.z);
+        const ahead = Math.min(120, Math.max(30, dist * 0.45));
+        const t = ahead / Math.max(dist, 1);
+        const midY = b.y + (land.y - b.y) * t;
+        look.set(b.x + dx * ahead, Math.min(b.y + 1.5 + ahead * 0.02, midY + 2 + ahead * 0.06), b.z + dz * ahead);
+      }
       if (this.phase === "settle") k = 1 - Math.exp(-dt * 2.5);
     } else if (this.phase === "flight" || this.phase === "settle") {
       const hv = Math.hypot(this.ball.vx, this.ball.vz);
@@ -539,6 +633,10 @@ export class Game {
     else { cam.position.lerp(want, k); this.camLook.lerp(look, k); }
     cam.lookAt(this.camLook);
   }
+}
+
+export function fmtPar(n: number): string {
+  return n === 0 ? "E" : n > 0 ? `+${n}` : `${n}`;
 }
 
 function clampPower(p: number): number {
