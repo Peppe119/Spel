@@ -17,8 +17,14 @@ const SCORE_NAMES: Record<number, string> = {
 
 /** Seconds for the swing meter to go 0 → 100 % → 0. */
 const SWING_PERIOD = 2.0;
-/** Seconds Space must be held before the meter starts (guards against taps). */
-const ARM_TIME = 0.35;
+/** A release sooner than this counts as an accidental tap and is ignored. */
+const TAP_GUARD = 0.15;
+
+/** Meter position (0..1) after `t` seconds of holding: up to 100 % and back. */
+function meterAt(t: number): number {
+  const ph = (t % SWING_PERIOD) / SWING_PERIOD;
+  return ph < 0.5 ? ph * 2 : 2 - ph * 2;
+}
 
 const WHITE = new THREE.Color(0xffffff);
 const ROLL = new THREE.Color(0x8fd3f4);
@@ -238,19 +244,14 @@ export class Game {
     if (this.phase !== "swing") return;
     // Judge the release by when the key actually went up, not when we got to it.
     this.swingT = (at - this.swingStart) / 1000;
-    const t = this.swingT - ARM_TIME;
-    if (t >= 0) {
-      const ph = (t % SWING_PERIOD) / SWING_PERIOD;
-      this.power = ph < 0.5 ? ph * 2 : 2 - ph * 2;
-    }
-    if (this.swingT < ARM_TIME) {
-      // Released during the wind-up: cancel, nothing happens.
+    if (this.swingT < TAP_GUARD) {
+      // A quick tap: ignore it, the ball stays put and no stroke is counted.
       this.phase = "aim";
-      this.hud.setArming(null);
       this.hud.setPower(0, false);
-      this.hud.toast("Hold Space a little longer to swing", 1400);
+      this.hud.toast("Tap ignored · hold Space to swing", 1200);
       return;
     }
+    this.power = meterAt(this.swingT);
     const p = Math.max(0.03, this.power);
     const miss = p - this.shotPower;
     if (Math.abs(miss) <= 0.02) this.hud.toast("Perfect!", 1100);
@@ -269,7 +270,6 @@ export class Game {
     this.phase = "flight";
     this.phaseT = 0;
     this.hud.setPower(power, false);
-    this.hud.setArming(null);
     if (club.putter) this.ballView.setTrailOpacity(0);
   }
 
@@ -332,18 +332,8 @@ export class Game {
     } else if (this.phase === "swing") {
       // The meter runs up to 100 % and back down again. The player has to
       // let go on the red line: the shot uses wherever the meter is.
-      // A short wind-up comes first, so a quick tap never hits the ball.
-      // Real time, so a slow frame rate can't stretch the wind-up.
       this.swingT = (performance.now() - this.swingStart) / 1000;
-      const t = this.swingT - ARM_TIME;
-      if (t < 0) {
-        this.power = 0;
-        this.hud.setArming(1 - t / -ARM_TIME);
-      } else {
-        this.hud.setArming(null);
-        const ph = (t % SWING_PERIOD) / SWING_PERIOD;
-        this.power = ph < 0.5 ? ph * 2 : 2 - ph * 2;
-      }
+      this.power = meterAt(this.swingT);
       this.hud.setPower(this.power, true);
     } else if (this.phase === "flight") {
       const events = this.ball.step(dt);
